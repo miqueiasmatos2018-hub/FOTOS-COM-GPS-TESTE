@@ -36,7 +36,7 @@ mapContainer.addEventListener('dragover', e => {
   const hasPhoto = items.some(i => i.type.startsWith('image/'));
   const msg = document.getElementById('kmlDropMsg');
   if (hasPhoto) {
-    msg.innerHTML = 'SOLTAR FOTOS<br>NO MAPA';
+    msg.innerHTML = 'Solte as fotos<br>no mapa';
   } else {
     msg.innerHTML = 'SOLTAR KML<br>NO MAPA';
   }

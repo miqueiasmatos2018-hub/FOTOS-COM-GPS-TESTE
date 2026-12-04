@@ -403,7 +403,7 @@ function refreshDateTimeline() {
   if (!container) return;
 
   if (!photos.length) {
-    container.innerHTML = '<div class="date-timeline-empty">NENHUMA FOTO ADICIONADA</div>';
+    container.innerHTML = '<div class="date-timeline-empty">Nenhuma foto adicionada</div>';
     return;
   }
 

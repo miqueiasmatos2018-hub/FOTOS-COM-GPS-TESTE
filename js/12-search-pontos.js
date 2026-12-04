@@ -189,7 +189,7 @@ function removeCustomMarker(idx) {
         <div class="popup-row">Lat <span>${lat.toFixed(8)}</span></div>
         <div class="popup-row">Lng <span>${lng.toFixed(8)}</span></div>
         <button class="popup-save-btn" style="margin-top:8px;background:#f44336;"
-          onclick="window._removeCustomMarker(${idx})">🗑 REMOVER</button>
+          onclick="window._removeCustomMarker(${idx})">Remover</button>
       </div>
     `);
 
@@ -228,7 +228,7 @@ function removeCustomMarker(idx) {
             <div class="popup-row">Lat <span>${lat.toFixed(8)}</span></div>
             <div class="popup-row">Lng <span>${lng.toFixed(8)}</span></div>
             <button class="popup-save-btn" style="margin-top:8px;background:#f44336;"
-              onclick="window._removeCustomMarker(${idx})">🗑 REMOVER</button>
+              onclick="window._removeCustomMarker(${idx})">Remover</button>
           </div>
         `);
       });

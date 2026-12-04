@@ -74,7 +74,8 @@ function getTodayDnitDateParam() {
 // that file (loaded after this one, but only called later at runtime,
 // once every script has already run).
 function extractDnitKm(data) {
-  const rec = Array.isArray(data) ? data[0] : data;
+  // Mais de uma rota na mesma BR: prefere a sem sufixo (ver pickDnitRecord, 25-snv-local.js).
+  const rec = typeof pickDnitRecord === 'function' ? pickDnitRecord(data) : (Array.isArray(data) ? data[0] : data);
   if (!rec || typeof rec !== 'object') return null;
   const raw = rec.km ?? rec.Km ?? rec.KM;
   if (raw == null || raw === '') return null;

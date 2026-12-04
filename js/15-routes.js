@@ -128,52 +128,123 @@ function _extractHighwayCode(text) {
   if (!text) return null;
   const m = String(text).match(HIGHWAY_REF_RE);
   if (!m) return null;
-  return m[0].toUpperCase().replace(/[-\s]+/, '-');
+  return _normalizeHighwayCode(m[0]);
 }
 
-// Ordered list of the highways a route travels, in the order they're used —
-// e.g. ["BR-174", "RR-342", "RR-203", "BR-174"]. Only *consecutive*
-// duplicates are collapsed, so a route that leaves BR-174 and later rejoins
-// it correctly shows BR-174 twice (which is the normal shape here, since
-// these routes start and end on the same BR).
-function _highwaySequenceFromRoute(osrmRoute) {
+// "br 10" / "BR-0010" / "BR-010" -> "BR-010": sigla em maiúsculas, um hífen
+// e o número com 3 dígitos (padrão DNIT/estaduais). Sem isso, a BR vinda
+// da aba DADOS (só o número, ex. "10") e a do OSM ("BR-010") não batiam.
+function _normalizeHighwayCode(raw) {
+  const m = /^([A-Za-z]{2})[-\s]*0*(\d{1,4})$/.exec(String(raw).trim());
+  if (!m) return String(raw).toUpperCase().replace(/[-\s]+/, '-');
+  return `${m[1].toUpperCase()}-${m[2].padStart(3, '0')}`;
+}
+
+// TODOS os códigos de rodovia de um passo do OSRM (ref + name), não só o
+// primeiro -- um trecho concorrente vem como "BR-101;BR-116", e pegar só o
+// primeiro fazia o trajeto "pular" de rodovia sem a rota ter mudado de via.
+function _stepHighwayCodes(step) {
+  const codes = [];
+  [step && step.ref, step && step.name].forEach(text => {
+    if (!text) return;
+    const matches = String(text).match(new RegExp(HIGHWAY_REF_RE.source, 'gi')) || [];
+    matches.forEach(m => {
+      const c = _normalizeHighwayCode(m);
+      if (!codes.includes(c)) codes.push(c);
+    });
+  });
+  return codes;
+}
+
+// BR de referência do trajeto = linha "BR" da aba DADOS (consulta DNIT
+// localizarkm no LD_INICIO_OAE, ver 16-medidas.js). Com mais de uma
+// estrutura carregada, usa a que fica mais perto do início da rota.
+// Devolve null enquanto a consulta ainda não voltou (ou falhou) -- nesse
+// caso o trajeto é montado sem forçar início/fim.
+function _routeTargetBrCode() {
+  if (typeof MEDIDAS_STRUCTURES === 'undefined') return null;
+  const ref = ROUTES.a.waypoints[0] || ROUTES.b.waypoints[0] || null;
+  let best = null, bestD = Infinity;
+  Object.values(MEDIDAS_STRUCTURES).forEach(s => {
+    const digits = String(s.dnitBr || '').replace(/\D/g, '');
+    if (!digits) return;
+    const ld = s.points && s.points.LD_INICIO_OAE;
+    const d = (ref && ld) ? _haversineKm(ref.lat, ref.lng, ld.lat, ld.lng) : 0;
+    if (d < bestD) { bestD = d; best = digits; }
+  });
+  return best ? _normalizeHighwayCode(`BR-${best}`) : null;
+}
+
+// Trechos com menos que isso numa rodovia são tratados como ruído de
+// cruzamento/rotatória/alça (o OSRM cria um passo de poucos metros quando
+// a rota "encosta" numa outra rodovia num entroncamento) e não entram no
+// trajeto. Trechos curtos sem código entre dois iguais também são
+// absorvidos (BR-174, rotatória sem nome, BR-174 -> só BR-174).
+const TRAJETO_MIN_RUN_KM = 0.5;
+
+// Monta a lista limpa de trechos rodoviários da rota, na ordem em que são
+// percorridos: [{ code, distKm, lat, lng }]. Regras:
+//  1. Cada passo do OSRM pode ter mais de um código (trecho concorrente);
+//     escolhe o que dá continuidade ao trecho anterior, senão a BR de
+//     referência, senão o que continua no passo seguinte.
+//  2. Passos sem código (ruas locais, alças) não quebram um trecho.
+//  3. Trechos < TRAJETO_MIN_RUN_KM são descartados (do menor para o
+//     maior), juntando vizinhos iguais que sobrarem.
+//  4. Com a BR de referência conhecida, o trajeto sempre começa e termina
+//     nela.
+function _highwayRunsFromRoute(osrmRoute, targetCode) {
   if (!osrmRoute || !osrmRoute.legs) return [];
-  const seq = [];
-  for (const leg of osrmRoute.legs) {
-    for (const step of (leg.steps || [])) {
-      // OSRM puts the highway designation in `ref` on some roads and only
-      // in `name` on others, so check both.
-      const code = _extractHighwayCode(step.ref) || _extractHighwayCode(step.name);
-      if (!code) continue;
-      if (seq.length === 0 || seq[seq.length - 1] !== code) seq.push(code);
-    }
-  }
-  return seq;
-}
+  const steps = [];
+  osrmRoute.legs.forEach(leg => (leg.steps || []).forEach(step => {
+    const loc = step.maneuver && step.maneuver.location; // [lng, lat]
+    steps.push({ codes: _stepHighwayCodes(step), distKm: (step.distance || 0) / 1000, loc });
+  }));
 
-// Same idea as _highwaySequenceFromRoute, but keeps the coordinate where
-// each highway starts (step.maneuver.location -- where the person actually
-// turns onto that road) instead of just the ref/name. This is what lets
-// the exported image place a "BR-174"/"RR-342"/... shield directly on the
-// route's OWN geometry, entirely from the same OSRM response the route
-// itself came from -- no Overpass, no DNIT, no external road dataset
-// needed at all. Whatever the route legitimately drives on, this finds;
-// a road with no ref/name in OSRM's data simply gets no shield, which is
-// the correct outcome (nothing to label).
-function _highwaySegmentsWithLocations(osrmRoute) {
-  const segs = [];
-  if (!osrmRoute || !osrmRoute.legs) return segs;
-  for (const leg of osrmRoute.legs) {
-    for (const step of (leg.steps || [])) {
-      const code = _extractHighwayCode(step.ref) || _extractHighwayCode(step.name);
-      const loc = step.maneuver && step.maneuver.location; // [lng, lat]
-      if (!code || !loc) continue;
-      if (!segs.length || segs[segs.length - 1].code !== code) {
-        segs.push({ code, lat: loc[1], lng: loc[0] });
-      }
+  let runs = [];
+  let prev = null;
+  steps.forEach((s, i) => {
+    if (!s.codes.length) return;
+    let code;
+    if (prev && s.codes.includes(prev)) code = prev;
+    else if (targetCode && s.codes.includes(targetCode)) code = targetCode;
+    else {
+      const next = steps.slice(i + 1).find(t => t.codes.length);
+      code = (next && s.codes.find(c => next.codes.includes(c))) || s.codes[0];
+    }
+    prev = code;
+    const last = runs[runs.length - 1];
+    if (last && last.code === code) last.distKm += s.distKm;
+    else runs.push({ code, distKm: s.distKm, lat: s.loc ? s.loc[1] : null, lng: s.loc ? s.loc[0] : null });
+  });
+
+  const mergeEqualNeighbours = list => list.reduce((out, r) => {
+    const last = out[out.length - 1];
+    if (last && last.code === r.code) last.distKm += r.distKm;
+    else out.push(Object.assign({}, r));
+    return out;
+  }, []);
+
+  for (;;) {
+    let idx = -1;
+    runs.forEach((r, i) => {
+      if (r.distKm < TRAJETO_MIN_RUN_KM && (idx < 0 || r.distKm < runs[idx].distKm)) idx = i;
+    });
+    if (idx < 0) break;
+    runs.splice(idx, 1);
+    runs = mergeEqualNeighbours(runs);
+  }
+
+  if (targetCode) {
+    const firstLoc = steps.find(s => s.loc);
+    const lastLoc = steps.slice().reverse().find(s => s.loc);
+    if (!runs.length || runs[0].code !== targetCode) {
+      runs.unshift({ code: targetCode, distKm: 0, lat: firstLoc ? firstLoc.loc[1] : null, lng: firstLoc ? firstLoc.loc[0] : null });
+    }
+    if (runs.length > 1 && runs[runs.length - 1].code !== targetCode) {
+      runs.push({ code: targetCode, distKm: 0, lat: lastLoc ? lastLoc.loc[1] : null, lng: lastLoc ? lastLoc.loc[0] : null });
     }
   }
-  return segs;
+  return runs;
 }
 
 // Fetches a route and returns both its total distance and the ordered
@@ -181,17 +252,37 @@ function _highwaySegmentsWithLocations(osrmRoute) {
 // exported description and the route-image shields alike -- same OSRM
 // call already used for the TRAJETO: field, just also keeping the
 // maneuver locations this time.
-async function _fetchRouteDescription(points) {
+//
+// opts.targetKm: distância da opção que está DESENHADA no mapa (a pessoa
+// pode ter escolhido "Opção 2" no seletor). Antes esta consulta sempre
+// usava a 1ª sugestão do OSRM, então o TRAJETO podia descrever uma rota
+// diferente da linha vermelha. Agora pede as alternativas também e usa a
+// de distância mais próxima da desenhada.
+// opts.targetBr: BR de referência (aba DADOS) -- ver _highwayRunsFromRoute.
+async function _fetchRouteDescription(points, opts = {}) {
   const coordStr = points.map(p => `${p.lng},${p.lat}`).join(';');
-  const url = `${OSRM_SERVICE_URL}/driving/${coordStr}?overview=false&steps=true`;
+  const alt = points.length === 2 ? '&alternatives=3' : '';
+  const url = `${OSRM_SERVICE_URL}/driving/${coordStr}?overview=false&steps=true${alt}`;
   const data = await _fetchJsonResilient(url);
-  const rt = data && data.routes && data.routes[0];
-  if (!rt) return null;
+  const routes = (data && data.routes) || [];
+  if (!routes.length) return null;
+  let rt = routes[0];
+  if (opts.targetKm > 0) {
+    rt = routes.reduce((best, r) =>
+      Math.abs(r.distance / 1000 - opts.targetKm) < Math.abs(best.distance / 1000 - opts.targetKm) ? r : best, routes[0]);
+  }
+  const runs = _highwayRunsFromRoute(rt, opts.targetBr || null);
   return {
     distanceKm: rt.distance / 1000,
-    highways: _highwaySequenceFromRoute(rt),
-    segments: _highwaySegmentsWithLocations(rt)
+    highways: runs.map(r => r.code),
+    segments: runs.filter(r => r.lat != null && r.lng != null).map(r => ({ code: r.code, lat: r.lat, lng: r.lng }))
   };
+}
+
+// Opções padrão de descrição para uma rota já desenhada (ver acima).
+function _routeDescriptionOpts(key) {
+  const r = ROUTES[key];
+  return { targetKm: r.distanceKm || 0, targetBr: _routeTargetBrCode() };
 }
 
 
@@ -323,6 +414,73 @@ function _updateRouteSuffixDisplay(key) {
   if (el) el.textContent = `_${ROUTES[key].distanceKm.toFixed(1)}KM`;
 }
 
+// ─── CORREÇÃO: ARRASTAR A LINHA PARA CRIAR/MOVER UMA PARADA ────────────────────
+// Ao arrastar a linha da rota, o Leaflet Routing Machine cria a nova parada
+// e faz o marcador "seguir" o mouse escutando 'mousemove'/'mouseup' do MAPA.
+// Só que o marcador nasce exatamente embaixo do cursor e marcadores do
+// Leaflet têm bubblingMouseEvents:false -- enquanto o cursor está em cima do
+// ícone, o mapa não recebe esses eventos. Efeitos vistos:
+//   · o marcador "trava" e só pula quando o cursor escapa do ícone;
+//   · o 'mouseup' (soltar) se perde, o arrasto nunca termina e o ponto
+//     continua seguindo o mouse depois de solto -- indo parar longe da obra,
+//     com o arrasto do mapa ainda desativado.
+// Aqui substituímos só esse caminho (trackMouseMove) por listeners no
+// document, que recebem todos os movimentos/soltar independentemente do
+// elemento sob o cursor, e desligamos o hit-test do ícone durante o arrasto.
+// map.mouseEventToLatLng já considera a rotação do leaflet-rotate.
+function _patchNewWaypointDrag(control) {
+  const plan = control && control.getPlan && control.getPlan();
+  if (!plan || plan._ngDragPatched) return;
+  plan._ngDragPatched = true;
+  const origHook = plan._hookWaypointEvents;
+
+  plan._hookWaypointEvents = function(m, i, trackMouseMove) {
+    if (!trackMouseMove) return origHook.call(this, m, i, trackMouseMove);
+    const lmap = this._map;
+    if (!lmap || !m) return;
+
+    const icon = m._icon;
+    if (icon) icon.style.pointerEvents = 'none';
+    const dragWasEnabled = lmap.dragging.enabled();
+    if (dragWasEnabled) lmap.dragging.disable();
+
+    const toLatLng = ev => {
+      const t = (ev.touches && ev.touches[0]) || (ev.changedTouches && ev.changedTouches[0]) || ev;
+      return lmap.mouseEventToLatLng(t);
+    };
+
+    const move = ev => {
+      const ll = toLatLng(ev);
+      m.setLatLng(ll);
+      this._waypoints[i].latLng = ll;
+      this.fire('waypointdrag', { index: i, latlng: ll });
+      if (ev.cancelable) ev.preventDefault();
+    };
+    const up = ev => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+      document.removeEventListener('touchmove', move);
+      document.removeEventListener('touchend', up);
+      window.removeEventListener('blur', up);
+      if (icon) icon.style.pointerEvents = '';
+      if (dragWasEnabled) lmap.dragging.enable();
+      const ll = m.getLatLng();
+      this._waypoints[i].latLng = ll;
+      this._waypoints[i].name = '';
+      this.fire('waypointdragend', { index: i, latlng: ll });
+      this._fireChanged();
+    };
+
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+    document.addEventListener('touchmove', move, { passive: false });
+    document.addEventListener('touchend', up);
+    // Soltar o botão fora da janela (ou trocar de janela) também encerra.
+    window.addEventListener('blur', up);
+    this.fire('waypointdragstart', { index: i, latlng: this._waypoints[i].latLng });
+  };
+}
+
 // ─── BUILD / REBUILD THE ROUTING LINE ──────────────────────────────────────────
 function _rebuildRouteControl(key) {
   const r = ROUTES[key];
@@ -370,6 +528,8 @@ function _rebuildRouteControl(key) {
       })
     })
   }).addTo(map);
+
+  _patchNewWaypointDrag(r.control);
 
   r.control.on('waypointschanged', e => {
     r.waypoints = e.waypoints
@@ -433,6 +593,10 @@ function _applySelectedRoute(key) {
     r.distanceKm = chosen.summary.totalDistance / 1000;
     _updateRouteSuffixDisplay(key);
   }
+
+  // Trocar de opção muda a linha desenhada -- o TRAJETO/DIFERENÇA precisa
+  // acompanhar (antes ficava descrevendo a opção anterior).
+  _scheduleRouteResultsUpdate();
 
   if (r.selectedRouteIdx !== 0) {
     r.previewLine = L.polyline(
@@ -596,6 +760,64 @@ const HIGHWAY_CROSSING_MAX_LENGTH_KM = 0.3; // a genuine crossing is brief; a lo
 
 const HIGHWAY_CROSSING_MIN_TIP_DIST_KM = 1; // um cruzamento colado bem no início/fim não força desvio nenhum -- o OSRM só devolve a mesma rota de sempre
 
+// Busca no OpenStreetMap (Overpass) as vias com número de rodovia federal
+// ou estadual (ref BR-xxx / UF-xxx) perto da Rota Original. Esta função era
+// chamada abaixo mas nunca tinha sido escrita -- a busca por interseção
+// sempre falhava em silêncio e o desvio automático caía direto no método
+// por deslocamento.
+//
+// Com `routeCoords`, consulta só um corredor em volta da própria rota
+// (around: sobre uma polilinha amostrada) em vez do retângulo inteiro --
+// num trajeto longo/diagonal o retângulo cobre milhares de km² à toa e o
+// Overpass estoura o tempo. O raio do corredor é folgado (a amostragem
+// "corta" as curvas); o filtro fino de 50 m fica com
+// _extractNearRouteSegments, no chamador. Sem coordenadas, usa o bbox
+// (EPSG:3857, mesmo formato de _computeMercatorBBoxForImage).
+// Devolve ways no formato do Overpass ({ tags, geometry: [{lat, lon}] });
+// lança erro se nenhum espelho responder (o chamador cai no fallback).
+const OVERPASS_ROAD_REF_TIMEOUT_MS = 25000;
+const OVERPASS_ROAD_REF_CORRIDOR_M = 600;
+const OVERPASS_ROAD_REF_MAX_SAMPLES = 150;
+
+async function _fetchRoadRefWaysInBBox(bbox, routeCoords) {
+  const refRe = `(BR|${BR_UF_CODES.join('|')})[- ]?0*[0-9]{2,4}`;
+  const roadClasses = '^(motorway|trunk|primary|secondary|tertiary|unclassified)$';
+
+  let area;
+  if (routeCoords && routeCoords.length >= 2) {
+    const pts = _sampleRoutePoints(routeCoords, OVERPASS_ROAD_REF_MAX_SAMPLES);
+    area = `(around:${OVERPASS_ROAD_REF_CORRIDOR_M},${pts.map(p => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',')})`;
+  } else {
+    const s = _mercatorYToLat(bbox.ymin), n = _mercatorYToLat(bbox.ymax);
+    const w = _mercatorXToLng(bbox.xmin), e = _mercatorXToLng(bbox.xmax);
+    area = `(${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)})`;
+  }
+  const query = `[out:json][timeout:20];way["highway"~"${roadClasses}"]["ref"~"${refRe}",i]${area};out tags geom;`;
+
+  // POST: a lista de coordenadas do corredor deixa a URL longa demais
+  // para um GET em alguns espelhos.
+  for (const endpoint of OVERPASS_ROAD_LABEL_ENDPOINTS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), OVERPASS_ROAD_REF_TIMEOUT_MS);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        body: 'data=' + encodeURIComponent(query),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      return (data.elements || []).filter(el => el.type === 'way' && el.geometry && el.geometry.length >= 2);
+    } catch (err) {
+      console.warn(`Overpass (rodovias perto da rota) falhou em ${endpoint}:`, err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error('Todos os espelhos do Overpass falharam');
+}
+
 async function _findHighwayIntersections(greenCoords, greenRefs) {
   const bounds = L.latLngBounds(greenCoords.map(c => [c.lat, c.lng])).pad(0.05);
   const bbox = {
@@ -604,7 +826,7 @@ async function _findHighwayIntersections(greenCoords, greenRefs) {
     ymin: _lngLatToMercatorXY(0, bounds.getSouth()).y,
     ymax: _lngLatToMercatorXY(0, bounds.getNorth()).y
   };
-  const ways = await _fetchRoadRefWaysInBBox(bbox);
+  const ways = await _fetchRoadRefWaysInBBox(bbox, greenCoords);
 
   const grid = _buildRouteProximityGrid(greenCoords);
   const crossings = [];
@@ -1624,6 +1846,16 @@ function _computeMercatorBBoxForImage(points) {
 
 const ESRI_IMAGE_TIMEOUT_MS = 20000; // satellite/reference images are a bigger payload than a JSON query -- needs more room than the Overpass timeout below
 
+async function _fetchEsriImageOnce(url, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function _fetchEsriMapImage(serviceUrl, bbox, width, height, extraParams) {
   const params = new URLSearchParams(Object.assign({
     bbox: `${bbox.xmin},${bbox.ymin},${bbox.xmax},${bbox.ymax}`,
@@ -1633,32 +1865,37 @@ async function _fetchEsriMapImage(serviceUrl, bbox, width, height, extraParams) 
     format: 'jpg',
     f: 'image'
   }, extraParams || {}));
+  const url = `${serviceUrl}?${params.toString()}`;
 
   // Same reasoning as the Overpass calls above: a bare fetch() never times
   // out on its own, and this is the one call in the whole export with no
   // fallback (no satellite image, no photo at all) -- so if it hangs, the
   // button used to just sit on "GERANDO IMAGEM…" forever with no error.
-  // One retry, since a dropped connection on a single large image request
-  // is common enough to be worth one more try before giving up.
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ESRI_IMAGE_TIMEOUT_MS);
-  let res;
-  try {
-    res = await fetch(`${serviceUrl}?${params.toString()}`, { signal: controller.signal });
-  } catch (err) {
-    clearTimeout(timer);
-    console.warn('Esri image fetch failed, retrying once:', err);
-    const controller2 = new AbortController();
-    const timer2 = setTimeout(() => controller2.abort(), ESRI_IMAGE_TIMEOUT_MS);
+  //
+  // Retries on ANY failure now -- a dropped connection OR a non-2xx HTTP
+  // status. Before, only a network-level fetch() rejection was retried;
+  // a transient HTTP 500 from Esri's shared demo server (which happens
+  // under load) failed the whole image on the very first try, which also
+  // ate up the page's "recent user gesture" while retrying/falling back
+  // further down the export -- see the comment on _saveRouteExportFiles
+  // for why that mattered for people who then couldn't save the KML/CSV
+  // either.
+  let res, lastErr;
+  for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      res = await fetch(`${serviceUrl}?${params.toString()}`, { signal: controller2.signal });
-    } finally {
-      clearTimeout(timer2);
+      res = await _fetchEsriImageOnce(url, ESRI_IMAGE_TIMEOUT_MS);
+      if (res.ok) break;
+      lastErr = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+      res = null;
     }
-  } finally {
-    clearTimeout(timer);
+    if (attempt < 2) {
+      console.warn('Esri image fetch failed, retrying once:', lastErr);
+      await _sleep(800);
+    }
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res || !res.ok) throw lastErr || new Error('Falha ao buscar imagem');
   const blob = await res.blob();
   const objUrl = URL.createObjectURL(blob);
   try {
@@ -2050,8 +2287,8 @@ async function _buildRouteImageFile(ready) {
   // externa de malha viária. Um trecho sem ref/nome no OSRM simplesmente
   // não ganha tarja, o que é o resultado correto (nada pra rotular ali).
   const [descA, descB] = await Promise.all([
-    (ROUTES.a.waypoints && ROUTES.a.waypoints.length >= 2) ? _fetchRouteDescription(ROUTES.a.waypoints) : Promise.resolve(null),
-    (ROUTES.b.waypoints && ROUTES.b.waypoints.length >= 2) ? _fetchRouteDescription(ROUTES.b.waypoints) : Promise.resolve(null)
+    (ROUTES.a.waypoints && ROUTES.a.waypoints.length >= 2) ? _fetchRouteDescription(ROUTES.a.waypoints, _routeDescriptionOpts('a')) : Promise.resolve(null),
+    (ROUTES.b.waypoints && ROUTES.b.waypoints.length >= 2) ? _fetchRouteDescription(ROUTES.b.waypoints, _routeDescriptionOpts('b')) : Promise.resolve(null)
   ]);
   const roadSegments = [
     ...((descA && descA.segments) || []),
@@ -2214,45 +2451,64 @@ async function _buildRouteImageFile(ready) {
   return { blob, fileName, warning };
 }
 
-// Salva os arquivos gerados (KML, CSV, JPG) escolhendo a pasta de destino
-// UMA VEZ via File System Access API -- mesmo padrão já usado em
-// 06-export.js/20-fotos-superiores.js/22-gpx.js -- em vez de um <a
-// download> por arquivo, que faz o navegador perguntar onde salvar (ou
-// disparar downloads soltos, um de cada vez) a cada arquivo da exportação.
-async function _saveRouteExportFiles(files) {
+// Pede a pasta de destino, sozinho, sem gerar nada ainda. Chamado bem no
+// início de downloadRoute(), ainda "dentro" do clique da pessoa -- ver o
+// comentário grande em _saveRouteExportFiles logo abaixo para o motivo.
+async function _pickRouteExportFolder() {
+  if (!window.showDirectoryPicker) return { dirHandle: null, cancelled: false };
+  try {
+    const dirHandle = await window.showDirectoryPicker({
+      mode: 'readwrite',
+      startIn: 'downloads',
+      id: 'rotas-export'
+    });
+    return { dirHandle, cancelled: false };
+  } catch (e) {
+    if (e && e.name === 'AbortError') return { dirHandle: null, cancelled: true }; // cancelado pela pessoa
+    return { dirHandle: null, cancelled: false }; // sem permissão / API indisponível -> cai nos downloads soltos
+  }
+}
+
+// Salva os arquivos gerados (KML, CSV, JPG) na pasta escolhida (dirHandle,
+// já obtido por _pickRouteExportFolder ANTES de qualquer fetch) -- mesmo
+// padrão de "escolher a pasta uma vez" já usado em
+// 06-export.js/20-fotos-superiores.js/22-gpx.js, em vez de um <a download>
+// por arquivo.
+//
+// Pedir a pasta só AQUI (depois de já ter esperado a rota/imagem de
+// satélite, ou seja, minutos-milissegundos ou segundos depois do clique)
+// era o bug: o navegador só permite showDirectoryPicker() enquanto o
+// clique da pessoa ainda está "fresco" (ativação do usuário); depois de
+// vários fetches em sequência -- descrição da rota via OSRM, imagem de
+// satélite da Esri (até 20s de timeout, e pior ainda se o serviço estava
+// devolvendo HTTP 500, como alguns usuários relataram) -- essa janela já
+// tinha expirado, o showDirectoryPicker() falhava silenciosamente
+// (SecurityError, não AbortError), e a exportação caía para downloads
+// soltos via <a download>. Só que disparar MAIS DE UM download por <a>
+// sem um gesto do usuário "fresco" é exatamente o que o Chrome bloqueia
+// ("download automático bloqueado") -- daí quem via o erro da imagem
+// também não conseguia salvar o resto. Pedir a pasta antes de qualquer
+// fetch resolve os dois problemas de uma vez.
+async function _saveRouteExportFiles(files, dirHandle) {
   if (!files.length) return { saved: false, cancelled: false, toFolder: false };
 
-  if (window.showDirectoryPicker) {
-    let dirHandle;
+  if (dirHandle) {
     try {
-      dirHandle = await window.showDirectoryPicker({
-        mode: 'readwrite',
-        startIn: 'downloads',
-        id: 'rotas-export'
-      });
-    } catch (e) {
-      if (e && e.name === 'AbortError') return { saved: false, cancelled: true, toFolder: false }; // cancelado pela pessoa
-      dirHandle = null; // sem permissão / API indisponível -> cai nos downloads soltos abaixo
-    }
-
-    if (dirHandle) {
-      try {
-        const used = new Set();
-        for (const f of files) {
-          const filename = makeUniqueName(f.fileName, used);
-          const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
-          const writable = await fileHandle.createWritable();
-          await writable.write(f.blob);
-          await writable.close();
-        }
-        return { saved: true, cancelled: false, toFolder: true };
-      } catch (err) {
-        console.error('Exportação da rota para pasta falhou, caindo para downloads soltos:', err);
+      const used = new Set();
+      for (const f of files) {
+        const filename = makeUniqueName(f.fileName, used);
+        const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(f.blob);
+        await writable.close();
       }
+      return { saved: true, cancelled: false, toFolder: true };
+    } catch (err) {
+      console.error('Exportação da rota para pasta falhou, caindo para downloads soltos:', err);
     }
   }
 
-  // Alternativa (Firefox/Safari, ou permissão negada): um <a download> por
+  // Alternativa (Firefox/Safari, permissão negada, ou API indisponível): um <a download> por
   // arquivo, com um pequeno intervalo entre cada um -- disparar vários
   // downloads no mesmo instante faz o navegador bloquear ou juntar tudo.
   for (let i = 0; i < files.length; i++) {
@@ -2279,6 +2535,16 @@ window.downloadRoute = async function() {
   // (ou um erro no meio) faziam o botão ficar preso em "GERANDO IMAGEM…".
   const originalLabel = btn ? (btn.dataset.label || btn.textContent) : null;
   if (btn) btn.dataset.label = originalLabel;
+
+  // Pede a pasta de destino JÁ AQUI, antes de qualquer fetch -- ver o
+  // comentário grande em _saveRouteExportFiles acima para o motivo (perder
+  // a "ativação do usuário" durante os fetches da imagem fazia o
+  // showDirectoryPicker falhar depois, e os downloads soltos de fallback
+  // ficavam bloqueados pelo navegador).
+  if (btn) setButtonLoading(btn, 'ESCOLHA A PASTA…');
+  const { dirHandle, cancelled: pickerCancelled } = await _pickRouteExportFolder();
+  if (pickerCancelled) { if (btn) clearButtonLoading(btn, originalLabel); return; } // pessoa fechou o seletor de pasta antes de começar
+
   if (btn) setButtonLoading(btn, 'PREPARANDO…');
 
   try {
@@ -2306,7 +2572,7 @@ window.downloadRoute = async function() {
     }
 
     if (btn) setButtonLoading(btn, files.length > 1 ? 'SALVANDO…' : 'BAIXANDO…');
-    const result = await _saveRouteExportFiles(files);
+    const result = await _saveRouteExportFiles(files, dirHandle);
     if (result.cancelled) return; // ninguém foi salvo -- a pessoa fechou o seletor de pasta
 
     const destino = result.toFolder ? 'salvos na pasta escolhida' : 'baixados';
@@ -2377,8 +2643,8 @@ async function _updateRouteResults() {
   if (haveA && haveB) diffEl.textContent = '…';
 
   const [descA, descB] = await Promise.all([
-    haveA ? _fetchRouteDescription(a.waypoints) : Promise.resolve(null),
-    haveB ? _fetchRouteDescription(b.waypoints) : Promise.resolve(null)
+    haveA ? _fetchRouteDescription(a.waypoints, _routeDescriptionOpts('a')) : Promise.resolve(null),
+    haveB ? _fetchRouteDescription(b.waypoints, _routeDescriptionOpts('b')) : Promise.resolve(null)
   ]);
 
   if (seq !== _routeResultsSeq) return; // resultado obsoleto, já há consulta mais nova
@@ -2386,6 +2652,10 @@ async function _updateRouteResults() {
   trajetoEl.textContent = haveA
     ? ((descA && descA.highways.length) ? descA.highways.join('; ') : '—')
     : '—';
+  const targetBr = _routeTargetBrCode();
+  trajetoEl.title = targetBr
+    ? `Início e fim forçados na ${targetBr} (linha BR da aba DADOS)`
+    : 'BR da aba DADOS ainda não disponível — solte o KML da OAE para fixar início/fim do trajeto';
 
   const kmA = descA ? descA.distanceKm : (haveA ? a.distanceKm : null);
   const kmB = descB ? descB.distanceKm : (haveB ? b.distanceKm : null);

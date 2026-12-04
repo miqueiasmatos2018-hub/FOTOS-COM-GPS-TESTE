@@ -220,3 +220,26 @@ function pickDnitRecord(data) {
   };
   return same.find(isMain) || same[0];
 }
+
+// Rumo (graus a partir do norte, sentido horário) da rodovia no ponto, no
+// sentido de km CRESCENTE (a geometria do SNV segue esse sentido). Usado
+// para orientar uma OAE criada na aba Pontos. null se o ponto não está a
+// até 1 km de nenhum trecho.
+function snvBearingAt(lat, lng) {
+  const loc = snvLocate(lat, lng);
+  if (!loc) return null;
+  const p = loc.seg.pts;
+  const kx = 111.32 * Math.cos(lat * Math.PI / 180), ky = 110.57;
+  let best = Infinity, bi = 0;
+  for (let i = 0; i < p.length - 1; i++) {
+    const ax = (p[i][1] - lng) * kx, ay = (p[i][0] - lat) * ky;
+    const bx = (p[i + 1][1] - lng) * kx, by = (p[i + 1][0] - lat) * ky;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+    const t = L2 === 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2));
+    const d = Math.hypot(ax + t * dx, ay + t * dy);
+    if (d < best) { best = d; bi = i; }
+  }
+  const dx = (p[bi + 1][1] - p[bi][1]) * kx, dy = (p[bi + 1][0] - p[bi][0]) * ky;
+  const bearing = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360;
+  return { bearing, br: loc.seg.br, uf: loc.seg.uf, codigo: loc.seg.codigo, km: loc.km, dist: loc.dist };
+}

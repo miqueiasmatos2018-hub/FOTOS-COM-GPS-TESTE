@@ -94,7 +94,8 @@ function _extractMedidasPointsFromKml(parsedLayer) {
       groupKey: match.groupKey,
       lat: latlng.lat,
       lng: latlng.lng,
-      elevation: _extractMedidasElevation(props, sl)
+      // Pontos gerados pelo "Criar OAE" (aba Pontos) não têm altitude medida.
+      elevation: props.semAltitude ? null : _extractMedidasElevation(props, sl)
     });
   });
   return found;
@@ -589,7 +590,7 @@ function _renderMedidasList() {
         <div class="medidas-subhead">LD_INICIO_OAE</div>
         ${_medidasCopyRow('LAT', _truncDecimals(ld.lat, 8), false)}
         ${_medidasCopyRow('LONG', _truncDecimals(ld.lng, 8), false)}
-        ${_medidasCopyRow('Altitude Geométrica', Number(ld.elevation).toFixed(2), false)}
+        ${_medidasCopyRow('Altitude Geométrica', ld.elevation != null ? Number(ld.elevation).toFixed(2) : '—', false)}
         ${_medidasCopyRow('BR', s.dnitBr != null ? s.dnitBr : 'consultando…', s.dnitBr == null)}
         ${_medidasCopyRow('UF', s.dnitUf != null ? s.dnitUf : 'consultando…', s.dnitUf == null)}
         ${_medidasCopyRow('Unidade Local', s.unidadeLocal != null ? s.unidadeLocal : 'consultando…', s.unidadeLocal == null)}

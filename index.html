@@ -326,12 +326,45 @@
 
     <div class="tab-content" id="tabContentPontos">
       <div class="pontos-toolbar">
-        <button class="btn-add-ponto" id="btnAddPonto" onclick="togglePontoPicking()">📌 Clicar no mapa</button>
+        <button class="btn-add-ponto" id="btnAddPonto" onclick="togglePontoPicking()" title="Clicar no mapa para criar um ponto">Novo ponto</button>
+        <button class="btn-add-ponto" id="btnCriarOae" onclick="toggleOaeBuilder()" title="Marcar o LE início no mapa e gerar os outros pontos pelas dimensões da obra">Criar OAE</button>
+        <button class="btn-add-ponto btn-ponto-ghost" id="btnExportPontosKml" onclick="exportPontosKml()" title="Baixar os pontos criados em KML">Exportar KML</button>
       </div>
+
+      <form class="oae-builder" id="oaeBuilder" hidden onsubmit="event.preventDefault(); addOaePoints();">
+        <div class="oae-builder-head">
+          <strong>Nova OAE</strong>
+          <button type="button" class="oae-close" onclick="closeOaeBuilder()" aria-label="Fechar">✕</button>
+        </div>
+        <p class="oae-status" id="oaeStatus" role="status">Clique no mapa para marcar o LE início.</p>
+        <label class="oae-field oae-field-wide">Código / nome da OAE
+          <input type="text" id="oaeNome" placeholder="ex.: 030324 (opcional)" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="oae-grid">
+          <label class="oae-field">Comprimento (m)<input type="number" id="oaeComprimento" value="40" min="0.1" step="0.01" inputmode="decimal"></label>
+          <label class="oae-field">Largura (m)<input type="number" id="oaeLargura" value="12" min="0.1" step="0.01" inputmode="decimal"></label>
+          <label class="oae-field">Esconsidade (°)<input type="number" id="oaeEsconsidade" value="0" min="-75" max="75" step="0.1" inputmode="decimal"></label>
+        </div>
+        <label class="oae-field oae-field-wide">Sentido do eixo
+          <select id="oaeEixoModo">
+            <option value="auto">Pela rodovia (SNV, km crescente)</option>
+            <option value="manual">Azimute manual</option>
+          </select>
+        </label>
+        <label class="oae-field oae-field-wide" id="oaeAzimuteRow" hidden>Azimute do eixo (°, a partir do norte)
+          <input type="number" id="oaeAzimute" value="0" min="0" max="360" step="0.5" inputmode="decimal">
+        </label>
+        <label class="oae-check"><input type="checkbox" id="oaeInverter"> Inverter sentido (km decrescente)</label>
+        <label class="oae-check"><input type="checkbox" id="oaeEnviarDados" checked> Calcular também na aba Dados</label>
+        <div class="oae-actions">
+          <button type="submit" class="btn-export" id="oaeBtnAdd" disabled>Adicionar pontos</button>
+          <button type="button" class="btn-export-single" onclick="closeOaeBuilder()">Cancelar</button>
+        </div>
+      </form>
+
       <div class="pontos-empty" id="pontosEmpty">
-        <span style="font-size:28px;opacity:0.3;">📌</span>
-        <div style="font-family:var(--mono);font-size:9px;letter-spacing:1.5px;color:var(--muted);margin-top:8px;text-transform:uppercase;">Nenhum ponto criado</div>
-        <div style="font-family:var(--mono);font-size:8px;color:var(--border2);margin-top:4px;">Clique no botão acima ou use a barra de busca</div>
+        <div style="font-size:14px;font-weight:600;color:var(--text);margin-top:8px;">Nenhum ponto criado</div>
+        <div style="font-size:12px;color:var(--text2);margin-top:4px;text-align:center;">Clique no mapa, crie uma OAE ou use a barra de busca</div>
       </div>
       <div class="pontos-list" id="pontosList"></div>
     </div>
@@ -980,5 +1013,6 @@
 <script src="js/22-gpx.js?v=50" defer></script>
 <script src="js/23-inspecoes.js?v=50" defer></script>
 <script src="js/24-conferencia.js?v=50" defer></script>
+<script src="js/26-oae-builder.js?v=50" defer></script>
 </body>
 </html>
